@@ -38,13 +38,13 @@
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
-    "@vitejs/plugin-react": "6.3.1",
+    "@vitejs/plugin-react": "6.4.0",
     "chrome-launcher": "1.2.3",
     "eslint": "10.17.0",
-    "globals": "17.15.0",
-    "lighthouse": "13.9.0",
+    "globals": "17.15.1",
+    "lighthouse": "13.9.1",
     "tsx": "4.23.16",
-    "vite": "8.4.4",
+    "vite": "8.4.6",
     "vitest": "5.1.2"
   }
 }
