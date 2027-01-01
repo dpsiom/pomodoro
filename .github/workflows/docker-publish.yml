@@ -8,12 +8,24 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   packages: write
+
+# Serialized across trusted main builds so stable aliases cannot race.
+concurrency:
+  group: pomodoro-release-publication
+  cancel-in-progress: false
 
 jobs:
   build-and-push:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.event == 'push' ||
+        github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -22,12 +34,14 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
 
-      - name: Read package version
-        id: package
+      - name: Derive deterministic UTC version and verified source
+        id: source
         run: |
-          node -p "'version=' + require('./package.json').version" >> "$GITHUB_OUTPUT"
-          git rev-parse --short=7 HEAD | sed 's/^/commit=/' >> "$GITHUB_OUTPUT"
+          version=$(node scripts/release-version.mjs)
+          sha=$(git rev-parse HEAD)
+          printf 'version=%s\ntag=v%s\nsha=%s\nshort=%s\n' "$version" "$version" "$sha" "${sha:0:7}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -36,20 +50,52 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check immutable image aliases and source revision
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_IMAGE: ghcr.io/${{ github.repository }}
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
+          RELEASE_SHA: ${{ steps.source.outputs.sha }}
+        run: node scripts/registry-release.mjs plan
+
       - name: Generate image metadata
         id: metadata
+        if: steps.plan.outputs.build == 'true'
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=latest
-            type=raw,value=${{ steps.package.outputs.version }}
-            type=raw,value=sha-${{ steps.package.outputs.commit }}
+            type=raw,value=${{ steps.source.outputs.tag }}
+            type=raw,value=sha-${{ steps.source.outputs.short }}
+          flavor: |
+            latest=false
+          labels: |
+            org.opencontainers.image.version=${{ steps.source.outputs.tag }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.sha }}
 
-      - name: Build and push image
+      - name: Set up Buildx for digest publication
+        if: steps.plan.outputs.build == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and push image by digest, without changing aliases
+        id: build
+        if: steps.plan.outputs.build == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
-          push: true
-          tags: ${{ steps.metadata.outputs.tags }}
+          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.metadata.outputs.labels }}
+          build-args: |
+            POMODORO_RELEASE_VERSION=${{ steps.source.outputs.version }}
+            POMODORO_SOURCE_SHA=${{ steps.source.outputs.sha }}
+
+      - name: Verify stable digest and promote only current main
+        if: steps.plan.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_IMAGE: ghcr.io/${{ github.repository }}
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
+          RELEASE_SHA: ${{ steps.source.outputs.sha }}
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+        run: node scripts/registry-release.mjs finish

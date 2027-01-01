@@ -22,12 +22,20 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
+
+      - name: Resolve exact source CalVer
+        run: |
+          version=$(node scripts/release-version.mjs)
+          echo "POMODORO_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "POMODORO_SOURCE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
@@ -38,8 +46,53 @@ jobs:
       - name: Run quality suite
         run: npm run check
 
-      - name: Build production container
-        run: docker build --tag pomodoro:test .
+      # Exercise the same digest-only exporter and alias copier as publishing,
+      # on a disposable runner-local registry. PRs never contact GHCR to write.
+      - name: Start disposable local registry
+        run: |
+          docker run -d --rm --name pomodoro-test-registry -p 127.0.0.1:5000:5000 registry:3
+          curl --fail --silent --retry 10 --retry-connrefused http://127.0.0.1:5000/v2/
+
+      - name: Set up local Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: network=host
+
+      - name: Build production container by digest
+        id: local-build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          outputs: type=image,name=localhost:5000/pomodoro-test,push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            POMODORO_RELEASE_VERSION=${{ env.POMODORO_RELEASE_VERSION }}
+            POMODORO_SOURCE_SHA=${{ env.POMODORO_SOURCE_SHA }}
+
+      - name: Verify immutable alias digest, OCI labels and container footer
+        env:
+          DIGEST: ${{ steps.local-build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          image=localhost:5000/pomodoro-test
+          tag="v$POMODORO_RELEASE_VERSION"
+          source_tag="sha-${POMODORO_SOURCE_SHA:0:7}"
+          accept='application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
+          for alias in "$tag" "$source_tag" latest; do
+            docker buildx imagetools create --prefer-index=false --tag "$image:$alias" "$image@$DIGEST"
+            actual=$(curl --fail --silent --head -H "Accept: $accept" "http://127.0.0.1:5000/v2/pomodoro-test/manifests/$alias" | tr -d '\r' | awk -F ': ' 'tolower($1)=="docker-content-digest"{print $2}')
+            test "$actual" = "$DIGEST"
+          done
+          docker pull "$image:$tag"
+          test "$(docker image inspect "$image:$tag" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$tag"
+          test "$(docker image inspect "$image:$tag" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$POMODORO_SOURCE_SHA"
+          docker run -d --rm --name pomodoro-test-web -p 127.0.0.1:18080:80 "$image:$tag"
+          trap 'docker rm -f pomodoro-test-web' EXIT
+          curl --fail --silent --retry 10 --retry-connrefused http://127.0.0.1:18080/ > /tmp/pomodoro-verified.html
+          grep -Fq "Application version $POMODORO_RELEASE_VERSION" /tmp/pomodoro-verified.html
+
+      - name: Remove disposable local registry
+        if: always()
+        run: docker rm -f pomodoro-test-registry 2>/dev/null || true
 
       - name: Upload browser and Lighthouse reports
         if: always()
