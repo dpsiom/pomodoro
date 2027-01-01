@@ -8,8 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 # Serialized across trusted main builds so stable aliases cannot race.
 concurrency:
@@ -26,6 +25,11 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository &&
        (github.event.workflow_run.event == 'push' ||
         github.event.workflow_run.event == 'workflow_dispatch'))
+    # The only write-capable job is the trusted-main publisher: GHCR aliases
+    # and one non-forced Git calendar tag. No GitHub Release is created.
+    permissions:
+      contents: write
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
