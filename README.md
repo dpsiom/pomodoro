@@ -49,7 +49,8 @@ The production output is generated in `dist/` and is intentionally not committed
 - `src/timer.js` contains independently tested timer utilities.
 - `scripts/prerender.jsx` injects the initial React markup into the Vite output.
 - `public/` contains crawl discovery files, icons, the manifest, and social preview.
-- `package.json` is the single source for the visible application version.
+- `scripts/release-version.mjs` derives the visible application release from the exact source commit.
+  The private npm package has valid date-derived metadata, independent of build release identity.
 
 ## Deployment
 
@@ -57,8 +58,28 @@ AWS Amplify monitors `main`. The checked-in `amplify.yml` installs pinned depend
 the production build, and publishes `dist/`. After a deployment, the footer version and the
 live `robots.txt`/`sitemap.xml` endpoints provide quick release and crawlability checks.
 
-The Docker workflow also publishes the same build to GitHub Container Registry as `latest`,
-the package semantic version, and a commit-SHA tag after the `main` quality workflow passes.
+The Docker workflow also publishes the verified `main` source to GitHub Container Registry.
+The UTC CalVer is `vYYYY.MM.DD`, for example `v2027.01.01` and `v2027.01.01.2`. The suffix
+is the source commit's position among first-parent commits on the same UTC date, so gaps
+are possible if a commit never publishes; there is no `.1` suffix. Amplify and Docker derive
+the same release without waiting for one another or writing generated metadata to `main`.
+The footer, OCI version label and matching Git tag identify the same source release.
+
+Calendar and `sha-<7-character-source-SHA>` image aliases are immutable. A retry verifies
+and reuses the original digest, repairing only missing aliases; a stale run must not
+replace `latest`. Existing Git tags and old image aliases remain available. Private npm
+metadata uses the npm-valid date-derived form `YYYYMMDD.0.N` in both package files; it is
+not the published release counter.
+
+Normal source builds require complete Git history. Amplify fetches full history if its
+checkout is shallow. For a Docker build outside GitHub Actions, explicitly supply the
+version and source SHA (the Docker build context intentionally excludes `.git`):
+
+```sh
+docker build --tag pomodoro:local \
+  --build-arg POMODORO_RELEASE_VERSION="$(node scripts/release-version.mjs)" \
+  --build-arg POMODORO_SOURCE_SHA="$(git rev-parse HEAD)" .
+```
 
 ## Contribution workflow
 

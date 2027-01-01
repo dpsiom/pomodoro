@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { renderToString } from "react-dom/server";
-import { version } from "../package.json";
+import { resolveReleaseVersion } from "./release-version.mjs";
 import { PomodoroApp } from "../src/App.jsx";
 
 const outputPath = resolve("dist/index.html");
@@ -12,7 +12,7 @@ if (!documentHtml.includes(rootMarker)) {
   throw new Error("Unable to find the Vite root marker while pre-rendering index.html");
 }
 
-const appHtml = renderToString(<PomodoroApp appVersion={version} />);
+const appHtml = renderToString(<PomodoroApp appVersion={resolveReleaseVersion()} />);
 const prerenderedHtml = documentHtml.replace(
   rootMarker,
   `<div id="root">${appHtml}</div>`,

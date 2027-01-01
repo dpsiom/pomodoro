@@ -4,6 +4,7 @@ frontend:
     preBuild:
       commands:
         - nvm use 22
+        - 'if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch --unshallow --no-tags origin || git fetch --unshallow --no-tags https://github.com/dpsiom/pomodoro.git; fi'
         - npm ci --cache .npm --prefer-offline --no-audit --no-fund
     build:
       commands:

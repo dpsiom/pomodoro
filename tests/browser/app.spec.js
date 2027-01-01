@@ -1,9 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { resolveReleaseVersion } from "../../scripts/release-version.mjs";
 
-const { version } = JSON.parse(
-  readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
-);
+const version = resolveReleaseVersion();
 
 const viewports = [
   { name: "mobile", width: 390, height: 844 },
